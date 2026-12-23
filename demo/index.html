@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Document Extraction Validator - Venkata Ratish</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #07181a; color: #eef4f4; }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 18px 48px; }
+  h1 { font-size: 30px; margin: 0 0 6px; }
+  .eyebrow { color: #ff8a1e; font-weight: 700; letter-spacing: .08em; font-size: 13px; }
+  p { line-height: 1.55; color: #c3d4d4; }
+  .card { background: #0d2427; border: 1px solid #1d3f42; border-radius: 14px; padding: 18px; margin: 16px 0; }
+  label { display: block; font-weight: 700; margin: 14px 0 6px; }
+  select, textarea { width: 100%; box-sizing: border-box; padding: 10px;
+    border-radius: 8px; border: 1px solid #2a5457; background: #07181a; color: #eef4f4; font-size: 15px; }
+  textarea { min-height: 170px; font-family: ui-monospace, monospace; }
+  button { background: #ff8a1e; color: #14100a; border: 0; border-radius: 999px;
+    padding: 12px 26px; font-weight: 800; font-size: 16px; cursor: pointer; margin-top: 18px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 15px; }
+  td, th { text-align: left; padding: 8px; border-bottom: 1px solid #1d3f42; }
+  .low { color: #ffb15e; font-weight: 700; }
+  .verdict { font-size: 20px; font-weight: 800; margin: 16px 0 4px; }
+  .problem { border-left: 4px solid #e5484d; background: #07181a; padding: 9px 12px; border-radius: 8px; margin: 7px 0; }
+  a { color: #ff8a1e; }
+</style>
+</head>
+<body>
+<main>
+  <div class="eyebrow">DOCUMENT AI &bull; PYTHON &bull; LIVE DEMO</div>
+  <h1>Document Extraction Validator</h1>
+  <p>Models can read invoices, but they guess. I built the safety net:
+  pull the fields out, check them, and send anything weak to a human
+  instead of letting a wrong total pass quietly.</p>
+  <p>Pick a sample invoice, edit the text if you like, then run it.
+  The companies are fictional, and most samples have a problem on
+  purpose. Try changing a total so it stops adding up.</p>
+
+  <div class="card">
+    <label for="pick">Sample invoice</label>
+    <select id="pick"></select>
+    <label for="text">Invoice text</label>
+    <textarea id="text"></textarea>
+    <button id="run">Extract and validate</button>
+    <div id="report"></div>
+  </div>
+
+  <p>Honest v1: this reads text, not scans. No OCR, no model yet.
+  Confidence is simple rules. A labelled line scores high. A guess
+  scores low and goes to review.</p>
+  <p><a href="https://github.com/Venkataratish/document-extraction-validator">See the code on GitHub</a>
+  &middot; <a href="https://venkataratish.github.io/">My portfolio</a></p>
+</main>
+
+<script>
+const SAMPLES = [
+ {id:"clean-invoice", text:"Vendor: Northwind Office Supply\nInvoice Number: INV-1042\nInvoice Date: 2026-12-10\nSubtotal: $100.00\nTax: $8.00\nTotal: $108.00 USD\nContact: billing@northwind.example"},
+ {id:"total-does-not-add-up", text:"Vendor: Blue Peak Hosting\nInvoice Number: INV-1043\nInvoice Date: 2026-12-11\nSubtotal: $200.00\nTax: $16.00\nTotal: $260.00 USD"},
+ {id:"missing-fields", text:"Vendor: Harbor Print Co\nTotal: $45.50 USD"},
+ {id:"unlabelled-total", text:"Vendor: Cedar Desk Rentals\nInvoice Number: INV-1044\nInvoice Date: 2026-12-12\nDesk rental $300.00\nDelivery $40.00\n$340.00"},
+ {id:"future-date", text:"Vendor: Northwind Office Supply\nInvoice Number: INV-1045\nInvoice Date: 2028-01-15\nSubtotal: $50.00\nTax: $4.00\nTotal: $54.00 USD"},
+ {id:"dollar-sign-only", text:"Vendor: Harbor Print Co\nInvoice Number: INV-1046\nInvoice Date: 2026-12-13\nSubtotal: $80.00\nTax: $6.40\nTotal: $86.40"}
+];
+const REQUIRED = ["invoice_number","invoice_date","vendor","total"];
+const MONEY = "[$€£]?\\s*([\\d,]+\\.\\d{2})";
+
+function labelled(lines, labels, pattern) {
+  for (const line of lines) for (const label of labels) {
+    const m = line.match(new RegExp("^\\s*" + label + "\\s*[:#-]?\\s*" + pattern, "i"));
+    if (m) return m[1];
+  }
+  return null;
+}
+function money(s) { return parseFloat(s.replace(/,/g, "")); }
+
+function extract(text) {
+  const lines = text.split("\n").filter(l => l.trim());
+  const f = {};
+  let v = labelled(lines, ["invoice number","invoice no","invoice"], "([A-Za-z]{0,4}-?\\d[\\w-]*)");
+  if (v) f.invoice_number = {value: v, confidence: 0.95};
+  v = labelled(lines, ["invoice date","date"], "(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}/\\d{1,2}/\\d{4})");
+  if (v) f.invoice_date = {value: v, confidence: 0.95};
+  v = labelled(lines, ["vendor","from","billed by"], "(.+)");
+  if (v) f.vendor = {value: v.trim(), confidence: 0.9};
+  for (const [name, labels] of [["subtotal",["subtotal","sub total"]],
+      ["tax",["tax","vat","gst"]],
+      ["total",["total due","amount due","grand total","total"]]]) {
+    v = labelled(lines, labels, MONEY);
+    if (v) f[name] = {value: money(v), confidence: 0.95};
+  }
+  if (!f.total) {
+    let best = null;
+    for (const line of lines)
+      for (const m of line.matchAll(new RegExp(MONEY, "g")))
+        if (!best || money(m[1]) > best) best = money(m[1]);
+    if (best !== null) f.total = {value: best, confidence: 0.55};
+  }
+  const cur = text.match(/\b(USD|EUR|GBP|INR|CAD|AUD)\b/);
+  if (cur) f.currency = {value: cur[1], confidence: 0.9};
+  else if (text.includes("$")) f.currency = {value: "USD", confidence: 0.6};
+  const email = text.match(/[\w.+-]+@[\w-]+\.[\w.]+/);
+  if (email) f.contact_email = {value: email[0], confidence: 0.85};
+  return f;
+}
+
+function validate(f) {
+  const problems = [], review = [];
+  const flag = (name, msg) => { problems.push(msg); if (!review.includes(name)) review.push(name); };
+  for (const name of REQUIRED) if (!f[name]) flag(name, name + " is missing");
+  for (const [name, field] of Object.entries(f))
+    if (field.confidence < 0.8) flag(name, name + " confidence " + field.confidence + " is below 0.8");
+  if (f.invoice_date) {
+    const d = new Date(f.invoice_date.value + "T00:00:00");
+    if (isNaN(d)) flag("invoice_date", "invoice_date is not a real date");
+    else if (d > new Date()) flag("invoice_date", "invoice_date is in the future");
+  }
+  if (f.total && f.total.value <= 0) flag("total", "total must be more than zero");
+  if (f.tax && f.total && f.tax.value > f.total.value) flag("tax", "tax is bigger than the total");
+  if (f.subtotal && f.tax && f.total) {
+    const expected = Math.round((f.subtotal.value + f.tax.value) * 100) / 100;
+    if (Math.abs(expected - f.total.value) > 0.01)
+      flag("total", "subtotal + tax is " + expected + ", but total says " + f.total.value);
+  }
+  return {problems, review};
+}
+
+const pick = document.getElementById("pick");
+const textBox = document.getElementById("text");
+SAMPLES.forEach((s, i) => {
+  const o = document.createElement("option");
+  o.value = i; o.textContent = s.id; pick.appendChild(o);
+});
+function load() { textBox.value = SAMPLES[pick.value].text; }
+pick.onchange = load; load();
+
+document.getElementById("run").onclick = () => {
+  const fields = extract(textBox.value);
+  const {problems, review} = validate(fields);
+  let html = "<table><tr><th>Field</th><th>Value</th><th>Confidence</th></tr>";
+  for (const [name, field] of Object.entries(fields)) {
+    const low = field.confidence < 0.8;
+    html += "<tr><td>" + name + "</td><td>" + field.value + "</td>" +
+      "<td class='" + (low ? "low" : "") + "'>" + field.confidence + (low ? " (review)" : "") + "</td></tr>";
+  }
+  html += "</table>";
+  html += "<div class='verdict'>" + (problems.length ? "Needs human review" : "Passed clean") + "</div>";
+  for (const p of problems) html += "<div class='problem'>" + p + "</div>";
+  if (review.length) html += "<p>Human should check: <b>" + review.join(", ") + "</b></p>";
+  document.getElementById("report").innerHTML = html;
+};
+</script>
+</body>
+</html>
